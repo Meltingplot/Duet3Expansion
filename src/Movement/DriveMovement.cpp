@@ -905,15 +905,34 @@ pre(stepsTillRecalc == 0; segments != nullptr)
 }
 
 // Stop a driver that is moving and release its segments. The caller disables interrupts, checks that the drive is not
-// already idle and takes it off its list first, because DeactivateDM chooses the list from the state that this clears
+// already idle and takes it off the active list first
 void DriveMovement::StopDriverFromRemote() noexcept
 {
+	MoveSegment *seg = segments;
+
+	// The main board reverts us to a whole number of steps from the move start and drops its own step fraction, so we must not keep one either.
+	// DeactivateDM may already have set the state to idle, so the mode must not be taken from the state
+#if SUPPORT_PHASE_STEPPING || SUPPORT_CLOSED_LOOP
+	if (UsesPhaseStepping())
+	{
+		int32_t timeSinceStart = (int32_t)(StepTimer::GetMovementTimerTicks() - seg->GetStartTime());
+		if (timeSinceStart < 0)
+		{
+			timeSinceStart = 0;
+		}
+		else if ((uint32_t)timeSinceStart > seg->GetDuration())
+		{
+			timeSinceStart = seg->GetDuration();
+		}
+		currentMotorPosition = positionAtSegmentStart + lrintf((u + seg->GetA() * timeSinceStart * 0.5) * timeSinceStart + distanceCarriedForwards);
+	}
+#endif
+	distanceCarriedForwards = 0.0;
 	state = DMState::idle;
 #if USE_SHADOW_SEGMENTS
 	FlushShadows();											// the prepared slot refers to segments we are about to release
 #endif
-	MoveSegment *seg = nullptr;
-	std::swap(seg, const_cast<MoveSegment*&>(segments));
+	segments = nullptr;
 	segmentsTail = nullptr;
 	segHint = nullptr;
 	MoveSegment::ReleaseAll(seg);
