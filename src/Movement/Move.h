@@ -100,7 +100,7 @@ public:
 	void SetDriveStepsPerMm(size_t drive, float val) noexcept;
 
 #if SUPPORT_SLOW_DRIVERS
-	void SetDriverStepTiming(size_t drive, const float timings[4]) noexcept;
+	GCodeResult SetDriverStepTiming(size_t drive, const float timings[4], const StringRef& reply) noexcept;
 # if SINGLE_DRIVER
 	bool IsSlowDriver() const noexcept { return isSlowDriver; }
 # else
@@ -291,9 +291,6 @@ private:
 	void DeactivateDM(DriveMovement *dmToRemove) noexcept;							// remove a DM from the active list
 
 	DriveMovement *activeDMs = nullptr;
-# if SUPPORT_PHASE_STEPPING || SUPPORT_CLOSED_LOOP
-	DriveMovement *phaseStepDMs = nullptr;
-# endif
 	uint32_t allDriverBits = 0;
 #endif
 
@@ -559,10 +556,13 @@ inline void Move::SetDirection(size_t driver, bool direction) noexcept
 inline void Move::InsertDM(DriveMovement *dm) noexcept
 {
 # if SUPPORT_PHASE_STEPPING || SUPPORT_CLOSED_LOOP
-	DriveMovement **dmp = dm->state == DMState::phaseStepping ? &phaseStepDMs : &activeDMs;
-# else
-	DriveMovement **dmp = &activeDMs;
+	// The phase step loop iterates dms[] and lets a DM go idle without unlinking it, so linking it anywhere creates cycles
+	if (dm->state == DMState::phaseStepping)
+	{
+		return;
+	}
 # endif
+	DriveMovement **dmp = &activeDMs;
 	while (*dmp != nullptr && (int32_t)((*dmp)->nextStepTime - dm->nextStepTime) < 0)
 	{
 		dmp = &((*dmp)->nextDM);

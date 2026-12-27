@@ -845,7 +845,11 @@ void Move::PrepareForNextSteps(DriveMovement *stopDm, uint32_t now) noexcept
 				}
 			}
 		}
+# if SUPPORT_PHASE_STEPPING || SUPPORT_CLOSED_LOOP
+		else if (dm2->state != DMState::phaseStepping)					// the phase step loop may have started this DM before its interrupt was serviced
+# else
 		else
+# endif
 		{
 			(void)dm2->CalcNextStepTime(now);							// calculate next step time, which may change the required direction
 		}
@@ -868,7 +872,7 @@ void Move::StopDrivers(uint16_t whichDrives) noexcept
 					if (dms[drive].state != DMState::idle)
 					{
 #if !SINGLE_DRIVER
-						DeactivateDM(&dms[drive]);			// chooses the list from the state, so it must run before that is cleared
+						DeactivateDM(&dms[drive]);
 #endif
 						dms[drive].StopDriverFromRemote();
 					}
@@ -882,11 +886,7 @@ void Move::StopDrivers(uint16_t whichDrives) noexcept
 // Called with interrupts disabled.
 void Move::DeactivateDM(DriveMovement *dmToRemove) noexcept
 {
-#if SUPPORT_PHASE_STEPPING || SUPPORT_CLOSED_LOOP
-	DriveMovement** dmp = dmToRemove->state == DMState::phaseStepping ? &phaseStepDMs : &activeDMs;
-#else
-	DriveMovement** dmp = &activeDMs;
-#endif
+	DriveMovement **dmp = &activeDMs;
 	while (*dmp != nullptr)
 	{
 		DriveMovement * const dm = *dmp;
@@ -1732,7 +1732,10 @@ GCodeResult Move::ProcessM569(const CanMessageGeneric& msg, const StringRef& rep
 			reply.copy("bad timing parameter, expected 1 or 4 values");
 			return GCodeResult::error;
 		}
-		SetDriverStepTiming(drive, timings);
+		if (SetDriverStepTiming(drive, timings, reply) != GCodeResult::ok)
+		{
+			return GCodeResult::error;
+		}
 	}
 #endif
 
@@ -2016,6 +2019,7 @@ GCodeResult Move::ProcessM569Point7(const CanMessageGeneric& msg, const StringRe
 	{
 		String<StringLength20> portName;
 		parser.GetStringParam('C', portName.GetRef());
+		EngageBrake(drive);								// a released pin keeps its last level
 # if SUPPORT_BRAKE_PWM
 		if (!brakePwmPorts[drive].AssignPort(portName.c_str(), reply, PinUsedBy::gpout, PinAccess::write0)
 # else
@@ -2023,6 +2027,9 @@ GCodeResult Move::ProcessM569Point7(const CanMessageGeneric& msg, const StringRe
 # endif
 		   )
 		{
+# if SUPPORT_BRAKE_PWM && defined(EXP1HCL)
+			brakeOnPins[drive] = NoPin;
+# endif
 			return GCodeResult::error;
 		}
 		seen = true;
@@ -2238,8 +2245,19 @@ static inline void UpdateTiming(uint32_t& timing, uint32_t clocks) noexcept
 # endif
 }
 
-void Move::SetDriverStepTiming(size_t drive, const float timings[4]) noexcept
+constexpr float MaxStepPulseTiming = 100.0;							// the step ISR busy-waits this long per step edge
+
+GCodeResult Move::SetDriverStepTiming(size_t drive, const float timings[4], const StringRef& reply) noexcept
 {
+	for (size_t i = 0; i < 4; i++)
+	{
+		if (timings[i] > MaxStepPulseTiming)
+		{
+			reply.printf("step timing values must not exceed %.0fus", (double)MaxStepPulseTiming);
+			return GCodeResult::error;
+		}
+	}
+
 	bool isSlow = false;
 
 # if USE_TC_FOR_STEP
@@ -2329,6 +2347,7 @@ void Move::SetDriverStepTiming(size_t drive, const float timings[4]) noexcept
 # else
 	slowDriversBitmap.SetOrClearBit(drive, isSlow);
 # endif
+	return GCodeResult::ok;
 }
 
 float Move::GetSlowDriverStepHighMicroseconds() const noexcept
